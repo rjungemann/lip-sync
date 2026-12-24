@@ -1,6 +1,7 @@
 from typing import Iterator, Literal, cast
 
 import bpy
+from bpy_extras import anim_utils
 
 from .LIPSYNC2D_ShapeKeysAnimator import LIPSYNC2D_ShapeKeysAnimator
 
@@ -177,8 +178,17 @@ class LIPSYNC2D_PoseAssetsAnimator:
         :param interpolation: The interpolation type for the keyframes.
         :type interpolation: Literal["LINEAR"]
         """
+        # Action.fcurves was removed in Blender 5.0, read the pose asset's first slot instead
+        pose_channelbag = (
+            anim_utils.action_get_channelbag_for_slot(pose_action, pose_action.slots[0])
+            if len(pose_action.slots) > 0
+            else None
+        )
+        if pose_channelbag is None:
+            return
+
         for fcurve in self.channelbag.fcurves:
-            pose_asset_fcurve = pose_action.fcurves.find(
+            pose_asset_fcurve = pose_channelbag.fcurves.find(
                 fcurve.data_path, index=fcurve.array_index
             )
             if pose_asset_fcurve is None:

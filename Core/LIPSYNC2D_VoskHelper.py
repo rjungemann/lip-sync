@@ -314,6 +314,7 @@ class LIPSYNC2D_VoskHelper():
             if addon is None or addon.preferences is None:
                 return
 
-            addon.preferences["is_downloading"] = False
+            # Blender 5.0+ no longer allows dict-style ID property access on AddonPreferences
+            addon.preferences.is_downloading = False
 
             return None

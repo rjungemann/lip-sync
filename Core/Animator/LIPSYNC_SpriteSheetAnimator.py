@@ -1,4 +1,5 @@
 import bpy
+from bpy_extras import anim_utils
 from typing import cast
 
 from ...Preferences.LIPSYNC2D_AP_Preferences import LIPSYNC2D_AP_Preferences
@@ -57,9 +58,9 @@ class LIPSYNC_SpriteSheetAnimator:
         :type obj: BpyObject
         :return: None
         """
-        action = obj.animation_data.action if obj.animation_data else None
-        if action:
-            for fcurve in action.fcurves:
+        channelbag = self.get_object_channelbag(obj)
+        if channelbag:
+            for fcurve in channelbag.fcurves:
                 if fcurve.data_path == "lipsync2d_props.lip_sync_2d_sprite_sheet_index":
                     fcurve.keyframe_points.clear()
 
@@ -203,12 +204,29 @@ class LIPSYNC_SpriteSheetAnimator:
         :type obj: BpyObject
         :return: None
         """
-        action = obj.animation_data.action if obj.animation_data else None
+        channelbag = self.get_object_channelbag(obj)
 
-        if action:
-            for fcurve in action.fcurves:
+        if channelbag:
+            for fcurve in channelbag.fcurves:
                 for keyframe in fcurve.keyframe_points:
                     keyframe.interpolation = 'CONSTANT'
+
+    @staticmethod
+    def get_object_channelbag(obj: BpyObject) -> "BpyActionChannelbag | None":
+        """
+        Returns the channelbag of the action slot assigned to the object, or None if the
+        object has no action or slot. Action.fcurves was removed in Blender 5.0.
+
+        :param obj: The object whose assigned action slot channelbag is retrieved.
+        :type obj: BpyObject
+        :return: The channelbag holding the object's F-curves, or None.
+        :rtype: BpyActionChannelbag | None
+        """
+        anim_data = obj.animation_data
+        if anim_data is None or anim_data.action is None or anim_data.action_slot is None:
+            return None
+
+        return anim_utils.action_get_channelbag_for_slot(anim_data.action, anim_data.action_slot)
 
     def setup(self, obj: BpyObject):
         self.setup_animation_properties(obj)
