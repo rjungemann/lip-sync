@@ -1,0 +1,98 @@
+name: Set up Blender
+description: Download an official Blender build (with mirror fallback and SHA-256 check), cache it and extract it.
+
+inputs:
+  version:
+    description: Full Blender version, for example 5.3.1
+    required: true
+
+outputs:
+  blender:
+    description: Path to the Blender executable
+    value: ${{ steps.extract.outputs.blender }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve archive name
+      id: archive
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Linux-X64) file="blender-${VERSION}-linux-x64.tar.xz" ;;
+          macOS-ARM64) file="blender-${VERSION}-macos-arm64.dmg" ;;
+          macOS-X64) file="blender-${VERSION}-macos-x64.dmg" ;;
+          Windows-X64) file="blender-${VERSION}-windows-x64.zip" ;;
+          *) echo "::error::Unsupported runner $RUNNER_OS-$RUNNER_ARCH"; exit 1 ;;
+        esac
+        echo "file=$file" >> "$GITHUB_OUTPUT"
+
+    - name: Cache Blender archive
+      uses: actions/cache@v6
+      with:
+        path: ${{ runner.temp }}/blender-archives
+        key: ${{ steps.archive.outputs.file }}
+
+    - name: Download Blender
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        FILE: ${{ steps.archive.outputs.file }}
+      run: |
+        tmp="$RUNNER_TEMP"
+        if [ "$RUNNER_OS" = Windows ]; then tmp="$(cygpath -u "$tmp")"; fi
+        mkdir -p "$tmp/blender-archives"
+        cd "$tmp/blender-archives"
+        [ -f "$FILE" ] && { echo "Using cached $FILE"; exit 0; }
+
+        sha256() { if command -v sha256sum > /dev/null; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+        for mirror in \
+          https://download.blender.org/release \
+          https://mirrors.ocf.berkeley.edu/blender/release \
+          https://mirror.clarkson.edu/blender/release; do
+          base="$mirror/Blender${VERSION%.*}"
+          echo "Trying $base/$FILE"
+          if curl -fsSL --retry 3 --connect-timeout 30 -o "$FILE" "$base/$FILE" \
+            && curl -fsSL --retry 3 --connect-timeout 30 -o checksums "$base/blender-${VERSION}.sha256" \
+            && grep " $FILE\$" checksums | sha256 -c -; then
+            rm -f checksums
+            exit 0
+          fi
+          rm -f "$FILE" checksums
+        done
+        echo "::error::Could not download and verify $FILE from any mirror"
+        exit 1
+
+    - name: Extract Blender
+      id: extract
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+        FILE: ${{ steps.archive.outputs.file }}
+      run: |
+        tmp="$RUNNER_TEMP"
+        if [ "$RUNNER_OS" = Windows ]; then tmp="$(cygpath -u "$tmp")"; fi
+        archive="$tmp/blender-archives/$FILE"
+        dest="$tmp/blender-$VERSION"
+        mkdir -p "$dest"
+        case "$RUNNER_OS" in
+          Linux)
+            tar -xJf "$archive" -C "$dest" --strip-components=1
+            blender="$dest/blender"
+            ;;
+          macOS)
+            mountpoint="$(mktemp -d)"
+            hdiutil attach -quiet -nobrowse -readonly -mountpoint "$mountpoint" "$archive"
+            cp -R "$mountpoint/Blender.app" "$dest/"
+            hdiutil detach -quiet "$mountpoint"
+            blender="$dest/Blender.app/Contents/MacOS/Blender"
+            ;;
+          Windows)
+            7z x -y -bso0 -bsp0 -o"$(cygpath -w "$dest")" "$(cygpath -w "$archive")"
+            blender="$dest/${FILE%.zip}/blender.exe"
+            ;;
+        esac
+        "$blender" --version
+        echo "blender=$blender" >> "$GITHUB_OUTPUT"
