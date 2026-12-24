@@ -1,0 +1,152 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build extension packages
+    # macOS for `say`, which synthesizes the speech used by the tests
+    runs-on: macos-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # Tags are needed to stamp the version
+
+      - name: Set up Blender
+        id: blender
+        uses: ./.github/actions/setup-blender
+        with:
+          version: "5.3.1"
+
+      - name: Stamp version from latest tag
+        run: |
+          version="$(git describe --tags --abbrev=0 | sed 's/^v//')"
+          perl -pi -e "s/^version = \".*\"\$/version = \"$version\"/" blender_manifest.toml
+          grep '^version' blender_manifest.toml
+
+      - name: Validate manifest
+        env:
+          BLENDER: ${{ steps.blender.outputs.blender }}
+        run: '"$BLENDER" -b --factory-startup --command extension validate .'
+
+      - name: Build per-platform packages
+        env:
+          BLENDER: ${{ steps.blender.outputs.blender }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/dist"
+          "$BLENDER" -b --factory-startup --command extension build --split-platforms --output-dir "$RUNNER_TEMP/dist"
+
+      - name: Check bundled wheels
+        env:
+          BLENDER: ${{ steps.blender.outputs.blender }}
+        run: '"$BLENDER" -b --factory-startup --python-exit-code 1 --python tests/check_dist_wheels.py -- "$RUNNER_TEMP"/dist/*.zip'
+
+      - name: Synthesize speech fixture
+        run: |
+          say --file-format=WAVE --data-format=LEI16@22050 -o "$RUNNER_TEMP/speech.wav" \
+            "Hello world. This is a lip sync test. Peter picked a peck of pickled peppers."
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: extension-packages
+          path: ${{ runner.temp }}/dist/*.zip
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: speech-fixture
+          path: ${{ runner.temp }}/speech.wav
+          if-no-files-found: error
+
+  test:
+    name: Test (${{ matrix.os }}, Blender ${{ matrix.blender }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        # 4.4 is blender_version_min, 4.5 is the LTS, 5.0 removed the legacy Action API,
+        # 5.1+ ships Python 3.13 instead of 3.11
+        blender: ["4.4.3", "4.5.18", "5.0.1", "5.3.1"]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Blender runtime libraries
+        if: runner.os == 'Linux'
+        # libpcaudio0: the bundled libespeak-ng.so links against libpcaudio.so.0
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends \
+            libegl1 libgl1 libsm6 libxfixes3 libxi6 libxkbcommon0 libxrender1 libxxf86vm1 libpcaudio0
+
+      - name: Set up Blender
+        id: blender
+        uses: ./.github/actions/setup-blender
+        with:
+          version: ${{ matrix.blender }}
+
+      - name: Prepare paths
+        run: |
+          tmp="$RUNNER_TEMP"
+          if [ "$RUNNER_OS" = Windows ]; then tmp="$(cygpath -u "$tmp")"; fi
+          echo "TMP_POSIX=$tmp" >> "$GITHUB_ENV"
+          # Kept short on purpose: the bundled espeak-ng truncates its data path at 160 bytes
+          echo "BLENDER_USER_RESOURCES=$RUNNER_TEMP/bu" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: extension-packages
+          path: ${{ runner.temp }}/dist
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: speech-fixture
+          path: ${{ runner.temp }}/fixture
+
+      - name: Cache Vosk models
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/bu/extensions/.user/user_default/iocgpoly_lip_sync/cache
+          key: vosk-models-${{ runner.os }}-en-us
+
+      - name: Install extension
+        env:
+          BLENDER: ${{ steps.blender.outputs.blender }}
+        run: |
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64) platform=linux_x64 ;;
+            macOS-ARM64) platform=macos_arm64 ;;
+            macOS-X64) platform=macos_x64 ;;
+            Windows-X64) platform=windows_x64 ;;
+          esac
+          package="$(ls "$TMP_POSIX"/dist/iocgpoly_lip_sync-*-"$platform".zip)"
+          "$BLENDER" -b --factory-startup --command extension install-file -r user_default -e "$package"
+
+      - name: Run end-to-end test
+        env:
+          BLENDER: ${{ steps.blender.outputs.blender }}
+        run: |
+          "$BLENDER" -b --factory-startup --online-mode --python-exit-code 1 \
+            --python tests/test_lipsync.py -- "$TMP_POSIX/fixture/speech.wav" 2>&1 | tee "$TMP_POSIX/test.log"
+          if grep -q "Traceback" "$TMP_POSIX/test.log"; then
+            echo "::error::Python traceback in Blender output"
+            exit 1
+          fi
