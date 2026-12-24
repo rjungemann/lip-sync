@@ -91,10 +91,11 @@ jobs:
 
       - name: Install Blender runtime libraries
         if: runner.os == 'Linux'
+        # libpcaudio0: the bundled libespeak-ng.so links against libpcaudio.so.0
         run: |
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends \
-            libegl1 libgl1 libsm6 libxfixes3 libxi6 libxkbcommon0 libxrender1 libxxf86vm1
+            libegl1 libgl1 libsm6 libxfixes3 libxi6 libxkbcommon0 libxrender1 libxxf86vm1 libpcaudio0
 
       - name: Set up Blender
         id: blender
